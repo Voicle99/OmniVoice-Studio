@@ -14,6 +14,7 @@ from core.db import db_conn
 from core.config import PREVIEW_DIR
 from core.tasks import task_manager
 from core import event_bus
+from core.jelly_security import gate_enabled, require_gate, validate_audio_upload, validate_youtube_url
 from schemas.requests import DubIngestUrlRequest
 from services.model_manager import get_model, _gpu_pool, _cpu_pool, get_diarization_pipeline, offload_tts_for_asr, restore_tts_after_asr
 from services.audio_io import _safe_soundfile_write
@@ -252,6 +253,7 @@ _ingest_gen       = dub_pipeline.ingest_pipeline
 #: declares input_type=audio we refuse anything that isn't a known audio
 #: container so a mislabelled video can't slip past the video-skipping branch.
 _AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"}
+_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 
 
 @router.post("/dub/upload")
@@ -287,12 +289,23 @@ async def dub_upload(
             status_code=400,
             detail=f"Audio-only dubbing needs an audio file ({', '.join(sorted(_AUDIO_EXTS))}); got '{ext or 'no extension'}'.",
         )
+    if input_type == "video" and ext.lower() not in _VIDEO_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Video dubbing needs a known video container ({', '.join(sorted(_VIDEO_EXTS))}); got '{ext or 'no extension'}'.",
+        )
 
     os.makedirs(job_dir, exist_ok=True)
 
     video_path = os.path.join(job_dir, f"original{ext}")
+    content = await video.read()
+    max_bytes = int(os.environ.get("OMNIVOICE_MAX_DUB_UPLOAD_BYTES", str(500 * 1024 * 1024)))
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"Dub upload too large ({len(content)} > {max_bytes} bytes).")
+    if input_type == "audio":
+        validate_audio_upload(video.filename, content, max_env="OMNIVOICE_MAX_DUB_UPLOAD_BYTES", default_max=max_bytes)
     with open(video_path, "wb") as f:
-        f.write(await video.read())
+        f.write(content)
 
     filename = video.filename or f"video{ext}"
     task_id = f"prep_{job_id}"
@@ -315,12 +328,14 @@ async def dub_ingest_url(req: DubIngestUrlRequest):
     audio extract, Demucs, scene detect, thumbnail) happens in the background
     task and progress is streamed via /tasks/stream/{task_id}.
     """
+    require_gate("OMNIVOICE_ALLOW_DUB_URL_INGEST", "remote dubbing URL ingest")
     url = (req.url or "").strip()
     if not url or not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(
             status_code=400,
             detail="URL must start with http:// or https://. Paste a full video link (e.g. https://youtube.com/watch?v=…) or drop a local file instead.",
         )
+    url = validate_youtube_url(url)
 
     try:
         import yt_dlp  # noqa: F401
@@ -696,32 +711,35 @@ async def dub_transcribe_stream(job_id: str):
         # default profile for their segments. This is what lets a user add a
         # new target language and have the ORIGINAL speaker speak it — the
         # central pro-grade dubbing promise.
-        try:
-            from services.speaker_clone import extract_speaker_clones, auto_profile_id
-            vocals_for_clone = job.get("vocals_path") or asr_audio_target
-            fut_clones = loop.run_in_executor(
-                _cpu_pool, extract_speaker_clones,
-                vocals_for_clone, final_segs, os.path.dirname(vocals_for_clone),
-            )
-            clones = None
-            while True:
-                done, pending = await asyncio.wait([fut_clones], timeout=5.0)
-                if done:
-                    clones = done.pop().result()
-                    break
-                yield _sse_event("ping", {})
-            if clones:
-                job["speaker_clones"] = clones
-                # Default each segment's profile_id to its speaker's auto-clone,
-                # but only if the user hasn't already assigned something.
-                for s in final_segs:
-                    if s.get("profile_id"):
-                        continue
-                    spk = s.get("speaker_id") or "Speaker 1"
-                    if spk in clones:
-                        s["profile_id"] = auto_profile_id(spk)
-        except Exception as e:
-            logger.warning("speaker_clone extraction skipped: %s", e)
+        if not gate_enabled("OMNIVOICE_ALLOW_AUTO_SPEAKER_CLONE"):
+            logger.info("Jelly policy: auto speaker clone disabled unless OMNIVOICE_ALLOW_AUTO_SPEAKER_CLONE=1")
+        else:
+            try:
+                from services.speaker_clone import extract_speaker_clones, auto_profile_id
+                vocals_for_clone = job.get("vocals_path") or asr_audio_target
+                fut_clones = loop.run_in_executor(
+                    _cpu_pool, extract_speaker_clones,
+                    vocals_for_clone, final_segs, os.path.dirname(vocals_for_clone),
+                )
+                clones = None
+                while True:
+                    done, pending = await asyncio.wait([fut_clones], timeout=5.0)
+                    if done:
+                        clones = done.pop().result()
+                        break
+                    yield _sse_event("ping", {})
+                if clones:
+                    job["speaker_clones"] = clones
+                    # Default each segment's profile_id to its speaker's auto-clone,
+                    # but only if the user hasn't already assigned something.
+                    for s in final_segs:
+                        if s.get("profile_id"):
+                            continue
+                        spk = s.get("speaker_id") or "Speaker 1"
+                        if spk in clones:
+                            s["profile_id"] = auto_profile_id(spk)
+            except Exception as e:
+                logger.warning("speaker_clone extraction skipped: %s", e)
 
         job["source_lang"] = ((detected_lang or "en").split("_")[0][:2] or "en").lower()
         job["full_transcript"] = " ".join(s.get("text", "") for s in final_segs)

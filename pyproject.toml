@@ -30,8 +30,8 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 dependencies = [
-    "torch>=2.4",
-    "torchaudio>=2.4",
+    "torch>=2.11.0",
+    "torchaudio>=2.11.0",
     "transformers>=5.3.0",
     "accelerate",
     "pydub",
@@ -89,6 +89,8 @@ dependencies = [
     "scalar-fastapi",
     "uvicorn",
     "python-multipart",
+    # Jelly security floor: fixes BadHost Host-header validation advisory.
+    "starlette>=1.0.1",
     # Required by uvicorn for WebSocket support (real-time sidebar events).
     "websockets",
     # Offline translation — listed as builtin in the engine registry so the
@@ -100,6 +102,7 @@ dependencies = [
     # (Assumption A1 in RESEARCH.md was checked at execute-time and proved
     # false — `cryptography` is not on the install path today).
     "cryptography>=41",
+    "mcp[cli]>=1.15.0",
 ]
 
 [project.optional-dependencies]
@@ -168,8 +171,8 @@ explicit = true
 
 [tool.uv]
 constraint-dependencies = [
-    "torch==2.8.0",
-    "torchaudio==2.8.0",
+    "torch>=2.11.0",
+    "torchaudio>=2.11.0",
 ]
 
 [tool.hatch.metadata]

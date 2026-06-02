@@ -10,6 +10,7 @@ from services import network_share
 from services import tailscale as _tailscale
 from api.schemas import SysinfoResponse, SystemInfoResponse, ModelStatusResponse
 from api.dependencies import require_loopback
+from core.jelly_security import require_gate
 from fastapi.responses import FileResponse, StreamingResponse
 import torch
 import shutil
@@ -602,6 +603,7 @@ async def set_env_var(body: dict):
     `router` — see the top of this file. Every route on this router is
     gated, including this one. The 403 body and behavior are unchanged.
     """
+    require_gate("OMNIVOICE_ALLOW_ENV_WRITE", "runtime environment writes")
     ALLOWED_KEYS = PERSISTENT_KEYS | {"HF_TOKEN", "TRANSLATE_API_KEY"}
     key = body.get("key", "")
     value = body.get("value", "")
@@ -815,6 +817,7 @@ async def network_state():
 
 @router.post("/system/network/enable")
 async def network_enable(request: Request):
+    require_gate("OMNIVOICE_ALLOW_LAN_SHARE", "LAN sharing")
     st = await network_share.enable(request.app)
     return {
         "enabled": st.enabled,
@@ -839,6 +842,7 @@ async def tailscale_status():
 
 @router.post("/system/tailscale/enable")
 async def tailscale_enable():
+    require_gate("OMNIVOICE_ALLOW_TAILSCALE", "Tailscale serve")
     return _tailscale.serve_enable()
 
 

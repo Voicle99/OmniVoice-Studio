@@ -13,6 +13,12 @@ from pydantic import BaseModel
 from core.db import db_conn
 from core.config import VOICES_DIR, OUTPUTS_DIR
 from core import event_bus
+from core.jelly_security import (
+    require_gate,
+    require_voice_rights,
+    validate_audio_upload,
+    validate_youtube_url,
+)
 from services.ffmpeg_utils import spawn_subprocess
 
 logger = logging.getLogger("omnivoice.gallery")
@@ -160,12 +166,16 @@ async def search_youtube(
     The query is user-supplied; the project ships no celebrity/character seed
     list. Users are responsible for the licensing of whatever they import.
     """
+    require_gate("OMNIVOICE_ALLOW_YOUTUBE_INGEST", "YouTube search/import")
+    if len(query) > 120:
+        raise HTTPException(status_code=400, detail="Search query too long.")
     try:
+        cmd = ["yt-dlp", "--dump-json"]
+        if os.environ.get("OMNIVOICE_ALLOW_YTDLP_REMOTE_COMPONENTS") == "1":
+            cmd.extend(["--remote-components", "ejs:github"])
+        cmd.append(f"ytsearch{max_results}:{query}")
         result = await spawn_subprocess(
-            "yt-dlp",
-            "--dump-json",
-            "--remote-components", "ejs:github",
-            f"ytsearch{max_results}:{query}",
+            *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -211,8 +221,12 @@ async def download_youtube_clip(
     character_name: str = Query(..., description="Name to label this clip"),
     category: str = Query("import", description="Free-form tag stored with the clip"),
     description: str = Query("", description="Optional description"),
+    rights_confirmed: bool = Query(False, description="Confirm rights/consent for the speaker/audio"),
 ):
     """Download a clip from YouTube for voice cloning."""
+    require_gate("OMNIVOICE_ALLOW_YOUTUBE_INGEST", "YouTube download/import")
+    require_voice_rights(rights_confirmed)
+    video_url = validate_youtube_url(video_url)
     voice_id = str(uuid.uuid4())[:8]
     output_path = str(VOICE_GALLERY_DIR / f"{voice_id}.wav")
     temp_path = str(VOICE_GALLERY_DIR / f"{voice_id}.%(ext)s")
@@ -220,7 +234,6 @@ async def download_youtube_clip(
     try:
         cmd = [
             "yt-dlp",
-            "--remote-components", "ejs:github",
             "-f",
             "bestaudio",
             "--download-sections",
@@ -234,6 +247,8 @@ async def download_youtube_clip(
             temp_path,
             video_url,
         ]
+        if os.environ.get("OMNIVOICE_ALLOW_YTDLP_REMOTE_COMPONENTS") == "1":
+            cmd[1:1] = ["--remote-components", "ejs:github"]
 
         result = await spawn_subprocess(
             *cmd,
@@ -301,14 +316,17 @@ async def upload_voice_clip(
     category: str = Form("import"),
     description: str = Form(""),
     audio: UploadFile = File(...),
+    rights_confirmed: bool = Form(False),
 ):
     """Upload a voice clip directly to the gallery."""
+    require_voice_rights(rights_confirmed)
     voice_id = str(uuid.uuid4())[:8]
-    ext = os.path.splitext(audio.filename or ".wav")[1]
+    content = await audio.read()
+    ext = validate_audio_upload(audio.filename, content)
     audio_path = str(VOICE_GALLERY_DIR / f"{voice_id}{ext}")
 
     with open(audio_path, "wb") as f:
-        f.write(await audio.read())
+        f.write(content)
 
     try:
         import soundfile as sf
@@ -352,8 +370,10 @@ async def upload_voice_clip(
 async def save_voice_as_profile(
     voice_id: str,
     profile_name: str = Query(..., description="Name for the voice profile"),
+    rights_confirmed: bool = Query(False, description="Confirm rights/consent for the speaker/audio"),
 ):
     """Save a gallery voice as a voice profile for cloning."""
+    require_voice_rights(rights_confirmed)
     with db_conn() as conn:
         row = conn.execute(
             "SELECT * FROM voice_gallery WHERE id = ?", (voice_id,)
@@ -518,4 +538,3 @@ def voice_to_profile(voice_id: str):
     event_bus.emit("profiles", {"action": "created", "id": profile_id})
 
     return {"success": True, "profile_id": profile_id, "name": voice["name"]}
-

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 
+from core.jelly_security import require_gate
 from services import sonitranslate as soni
 
 router = APIRouter(prefix="/engines/sonitranslate", tags=["SoniTranslate"])
@@ -30,6 +31,7 @@ def sonitranslate_status():
 @router.post("/install")
 async def sonitranslate_install():
     """Clone and set up SoniTranslate (heavy — ~15GB with models)."""
+    require_gate("OMNIVOICE_ALLOW_SONITRANSLATE_INSTALL", "SoniTranslate install")
     try:
         result = await soni.install()
         return result
@@ -44,6 +46,7 @@ async def sonitranslate_install():
 @router.post("/start")
 async def sonitranslate_start():
     """Start the SoniTranslate Gradio server."""
+    require_gate("OMNIVOICE_ALLOW_SONITRANSLATE_SERVER", "SoniTranslate sidecar server")
     try:
         result = await soni.start()
         return result
@@ -78,6 +81,7 @@ async def sonitranslate_dub(body: DubRequest):
     Transcribes, translates, generates TTS, and mixes audio.
     Returns the path to the dubbed output video.
     """
+    require_gate("OMNIVOICE_ALLOW_SONITRANSLATE_DUB", "SoniTranslate dubbing")
     try:
         result = await soni.dub_video(
             video_path=body.video_path,

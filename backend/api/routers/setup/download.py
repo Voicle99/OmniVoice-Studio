@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from utils import hf_progress
+from core.jelly_security import require_gate
 from .models import KNOWN_MODELS, invalidate_cache
 
 logger = logging.getLogger("omnivoice.setup.download")
@@ -88,6 +89,7 @@ class InstallModelRequest(BaseModel):
 async def install_model(req: InstallModelRequest):
     """Download one HF repo snapshot; progress goes through the shared
     ``/setup/download-stream`` SSE feed."""
+    require_gate("OMNIVOICE_ALLOW_MODEL_DOWNLOAD", "model downloads")
     if req.repo_id not in [m["repo_id"] for m in KNOWN_MODELS]:
         raise HTTPException(
             status_code=400,
@@ -211,6 +213,7 @@ async def install_model(req: InstallModelRequest):
 @router.delete("/models/{repo_id:path}")
 def delete_model(repo_id: str):
     """Remove every cached revision of a repo from the HF cache."""
+    require_gate("OMNIVOICE_ALLOW_MODEL_DELETE", "model cache deletion")
     hf_progress.emit({
         "repo_id": repo_id,
         "filename": repo_id,

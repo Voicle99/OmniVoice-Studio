@@ -32,6 +32,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from core import archetypes
 from core.config import DATA_DIR
+from core.jelly_security import gate_enabled, hardening_enabled, require_gate, require_voice_rights
 
 logger = logging.getLogger("omnivoice.community")
 router = APIRouter()
@@ -133,6 +134,9 @@ def _fetch_manifest(source: str, refresh: bool) -> Optional[dict]:
             return json.loads(cache.read_text(encoding="utf-8"))
         except Exception:
             pass
+    if hardening_enabled() and not gate_enabled("OMNIVOICE_ALLOW_COMMUNITY_NETWORK"):
+        logger.info("Jelly policy: community network fetch disabled for %s", source)
+        return None
     try:
         import httpx
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
@@ -215,7 +219,11 @@ def community_submit_url(item_type: str = Query("preset", alias="type"), source:
 
 
 @router.post("/community/items/{item_id}/use")
-async def community_use(item_id: str, name: Optional[str] = Query(None)):
+async def community_use(
+    item_id: str,
+    name: Optional[str] = Query(None),
+    rights_confirmed: bool = Query(False, description="Confirm rights/consent for community voice audio"),
+):
     """Materialize a community item into a reusable voice profile.
 
     Preset → render through the archetype engine. Voice → download the
@@ -226,6 +234,9 @@ async def community_use(item_id: str, name: Optional[str] = Query(None)):
     item = next((it for it in items if it["id"] == item_id), None)
     if item is None:
         raise HTTPException(status_code=404, detail="Item not found in the gallery.")
+    if item.get("type") == "voice":
+        require_gate("OMNIVOICE_ALLOW_COMMUNITY_NETWORK", "community voice download")
+        require_voice_rights(rights_confirmed)
 
     import time
     import uuid
