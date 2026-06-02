@@ -2,9 +2,11 @@ import os
 import time
 import asyncio
 import logging
+from urllib.parse import urlparse
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from core.jelly_security import hardening_enabled, is_loopback_host, require_gate
 from schemas.requests import TranslateRequest
 from services.model_manager import _cpu_pool, _gpu_pool
 from services.translator import cinematic_available, cinematic_refine_many
@@ -12,6 +14,16 @@ from api.routers.dub_core import _get_job
 
 router = APIRouter()
 logger = logging.getLogger("omnivoice.api")
+
+
+def _is_loopback_base_url(value: str | None) -> bool:
+    if not value:
+        return False
+    try:
+        parsed = urlparse(value)
+        return parsed.scheme in {"http", "https"} and is_loopback_host(parsed.hostname)
+    except Exception:
+        return False
 
 TRANSLATE_CODES = {
     "en": "en", "es": "es", "fr": "fr", "de": "de", "it": "it", "pt": "pt",
@@ -131,6 +143,7 @@ async def dub_translate(req: TranslateRequest):
 
         # Offline NLLB Transformer Translation
         if provider == "nllb":
+            require_gate("OMNIVOICE_ALLOW_NLLB_TRANSLATION", "NLLB translation/model load")
             flores_tgt = FLORES_CODES.get(req.target_lang, "eng_Latn")
             flores_src = FLORES_CODES.get(src_lang, "eng_Latn")
 
@@ -178,10 +191,10 @@ async def dub_translate(req: TranslateRequest):
                         if _nllb_device and _nllb_device != "cpu":
                             inputs = {k: v.to(_nllb_device) for k, v in inputs.items()}
 
-                        forced_bos_token_id = _nllb_tokenizer.convert_tokens_to_ids(tgt)
+                        forced_bos_id = _nllb_tokenizer.convert_tokens_to_ids(tgt)
                         try:
                             translated_tokens = _nllb_model.generate(
-                                **inputs, forced_bos_token_id=forced_bos_token_id, max_length=400
+                                **inputs, forced_bos_token_id=forced_bos_id, max_length=400
                             )
                         except (RuntimeError, NotImplementedError) as e:
                             if _nllb_device == "mps":
@@ -190,7 +203,7 @@ async def dub_translate(req: TranslateRequest):
                                 _nllb_device = "cpu"
                                 inputs = {k: v.to("cpu") for k, v in inputs.items()}
                                 translated_tokens = _nllb_model.generate(
-                                    **inputs, forced_bos_token_id=forced_bos_token_id, max_length=400
+                                    **inputs, forced_bos_token_id=forced_bos_id, max_length=400
                                 )
                             else:
                                 raise
@@ -209,6 +222,8 @@ async def dub_translate(req: TranslateRequest):
         if provider == "openai":
             base_url = os.environ.get("TRANSLATE_BASE_URL")
             model_name = os.environ.get("TRANSLATE_MODEL", "gpt-3.5-turbo")
+            if hardening_enabled() and not _is_loopback_base_url(base_url):
+                require_gate("OMNIVOICE_ALLOW_EXTERNAL_TRANSLATION", "external OpenAI-compatible translation")
             from openai import OpenAI
             client = OpenAI(base_url=base_url, api_key=api_key or "local")
 
@@ -337,6 +352,7 @@ async def dub_translate(req: TranslateRequest):
                         installed_pkg = next(filter(lambda x: x.from_code == from_code and x.to_code == to_code, available_packages), None)
 
                         if installed_pkg is None:
+                            require_gate("OMNIVOICE_ALLOW_TRANSLATION_PACKAGE_DOWNLOAD", "Argos translation package download")
                             argostranslate.package.update_package_index()
                             all_packages = argostranslate.package.get_available_packages()
                             package_to_install = next(filter(lambda x: x.from_code == from_code and x.to_code == to_code, all_packages), None)
@@ -359,6 +375,7 @@ async def dub_translate(req: TranslateRequest):
         # Preflight the optional `deep_translator` dep once so we fail with a
         # single actionable error instead of N identical per-segment
         # ModuleNotFoundErrors that flood the UI's error badge.
+        require_gate("OMNIVOICE_ALLOW_EXTERNAL_TRANSLATION", f"{provider} translation")
         try:
             import deep_translator  # noqa: F401
         except ImportError:

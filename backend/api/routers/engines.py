@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from api.dependencies import require_loopback
 from core import prefs
+from core.jelly_security import require_gate
 from services import tts_backend, asr_backend, llm_backend, translation_engines
 from services.audio_dsp import list_effect_presets
 from api.schemas import EffectPresetsResponse
@@ -95,6 +96,7 @@ def list_translation_engines():
 
 @router.post("/engines/translation/{engine_id}/install")
 async def install_translation_engine(engine_id: str):
+    require_gate("OMNIVOICE_ALLOW_ENGINE_INSTALL", "runtime pip engine install")
     entry = translation_engines.get_engine(engine_id)
     if not entry:
         raise HTTPException(status_code=404, detail=f"Unknown translation engine: {engine_id!r}")
@@ -131,6 +133,7 @@ async def install_translation_engine(engine_id: str):
 
 @router.delete("/engines/translation/{engine_id}")
 async def uninstall_translation_engine(engine_id: str):
+    require_gate("OMNIVOICE_ALLOW_ENGINE_DELETE", "runtime pip engine uninstall")
     entry = translation_engines.get_engine(engine_id)
     if not entry:
         raise HTTPException(status_code=404, detail=f"Unknown translation engine: {engine_id!r}")

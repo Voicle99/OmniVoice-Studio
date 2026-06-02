@@ -22,8 +22,48 @@ import base64
 import logging
 import os
 import sys
+from urllib.parse import urlparse
 
 logger = logging.getLogger("omnivoice.mcp")
+
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _truthy(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in _TRUE
+
+
+def _hardened() -> bool:
+    return _truthy("OMNIVOICE_JELLY_HARDEN", True)
+
+
+def _loopback_api_base(value: str) -> bool:
+    try:
+        u = urlparse(value)
+        host = (u.hostname or "").lower()
+        return u.scheme in {"http", "https"} and (
+            host == "localhost" or host == "127.0.0.1" or host == "::1"
+        )
+    except Exception:
+        return False
+
+
+def _require_mcp_limits(text: str, *, speed: float, steps: int, profile_id: str | None) -> None:
+    if not _hardened():
+        return
+    max_chars = int(os.environ.get("OMNIVOICE_MCP_MAX_TEXT_CHARS", "1000"))
+    max_steps = int(os.environ.get("OMNIVOICE_MCP_MAX_STEPS", "16"))
+    if len(text or "") > max_chars:
+        raise ValueError(f"Jelly policy: MCP text too long ({len(text)} > {max_chars} chars)")
+    if steps < 1 or steps > max_steps:
+        raise ValueError(f"Jelly policy: MCP steps must be between 1 and {max_steps}")
+    if not (0.5 <= float(speed) <= 2.0):
+        raise ValueError("Jelly policy: MCP speed must be between 0.5 and 2.0")
+    if profile_id and os.environ.get("OMNIVOICE_MCP_ALLOW_VOICE_CLONE") != "1":
+        raise ValueError("Jelly policy: MCP voice cloning disabled unless OMNIVOICE_MCP_ALLOW_VOICE_CLONE=1")
 
 # ── Lazy imports — keeps startup fast when not using MCP ────────────────
 
@@ -57,7 +97,10 @@ def create_mcp_server():
     # ── Helpers ─────────────────────────────────────────────────────────
 
     def _api_base() -> str:
-        return os.environ.get("OMNIVOICE_API_URL", "http://localhost:3900")
+        base = os.environ.get("OMNIVOICE_API_URL", "http://localhost:3900")
+        if _hardened() and not _loopback_api_base(base):
+            raise RuntimeError("Jelly policy: OMNIVOICE_API_URL must be loopback")
+        return base
 
     async def _api_get(path: str):
         import httpx
@@ -98,6 +141,7 @@ def create_mcp_server():
             JSON with audio_id, generation_time, audio_duration, and
             base64-encoded WAV data.
         """
+        _require_mcp_limits(text, speed=speed, steps=steps, profile_id=profile_id)
         form = {
             "text": text,
             "language": language,
@@ -106,10 +150,14 @@ def create_mcp_server():
         }
         if profile_id:
             form["profile_id"] = profile_id
+            form["rights_confirmed"] = "true"
         if instruct:
             form["instruct"] = instruct
 
         r = await _api_post_form("/generate", data=form)
+        max_audio_bytes = int(os.environ.get("OMNIVOICE_MCP_MAX_AUDIO_BYTES", str(5 * 1024 * 1024)))
+        if _hardened() and len(r.content) > max_audio_bytes:
+            raise ValueError(f"Jelly policy: MCP audio response too large ({len(r.content)} > {max_audio_bytes} bytes)")
 
         audio_id = r.headers.get("X-Audio-Id", "unknown")
         gen_time = r.headers.get("X-Gen-Time", "?")
@@ -200,6 +248,9 @@ def main():
     args = parser.parse_args()
 
     mcp = create_mcp_server()
+
+    if args.sse and os.environ.get("OMNIVOICE_ALLOW_SSE_MCP") != "1":
+        raise SystemExit("Jelly policy: SSE MCP disabled unless OMNIVOICE_ALLOW_SSE_MCP=1")
 
     if args.sse:
         logger.info("Starting MCP server on SSE transport, port %d", args.port)

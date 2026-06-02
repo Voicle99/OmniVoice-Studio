@@ -39,6 +39,7 @@ from core.config import OUTPUTS_DIR, VOICES_DIR
 from core.db import db_conn
 from core import event_bus
 from core.version import APP_VERSION
+from core.jelly_security import require_gate, require_voice_rights, validate_omnivoice_zip
 
 logger = logging.getLogger("omnivoice.marketplace")
 
@@ -61,6 +62,7 @@ MAX_BUNDLE_BYTES = 100 * 1024 * 1024
 @router.post("/export/{profile_id}")
 def export_profile(profile_id: str):
     """Export a voice profile as a downloadable .omnivoice bundle (ZIP)."""
+    require_gate("OMNIVOICE_ALLOW_MARKETPLACE_EXPORT", "voice profile export")
     with db_conn() as conn:
         row = conn.execute(
             "SELECT * FROM voice_profiles WHERE id = ?", (profile_id,)
@@ -128,8 +130,11 @@ def export_profile(profile_id: str):
 @router.post("/import")
 async def import_profile(
     file: UploadFile = File(..., description="A .omnivoice bundle file"),
+    rights_confirmed: bool = Query(False, description="Confirm rights/consent for imported voice audio"),
 ):
     """Import a voice profile from a .omnivoice bundle."""
+    require_gate("OMNIVOICE_ALLOW_MARKETPLACE_IMPORT", "marketplace bundle import")
+    require_voice_rights(rights_confirmed)
     if not file.filename or not file.filename.endswith(".omnivoice"):
         raise HTTPException(
             status_code=400,
@@ -148,6 +153,7 @@ async def import_profile(
         zf = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail="Invalid .omnivoice bundle (not a valid ZIP).") from exc
+    validate_omnivoice_zip(zf)
 
     # Read metadata
     if "metadata.json" not in zf.namelist():
@@ -237,6 +243,7 @@ def publish_to_marketplace(
     OmniVoice instances on the same machine (or shared network drive)
     can discover and import it.
     """
+    require_gate("OMNIVOICE_ALLOW_MARKETPLACE_PUBLISH", "marketplace bundle publish")
     with db_conn() as conn:
         row = conn.execute(
             "SELECT * FROM voice_profiles WHERE id = ?", (profile_id,)
@@ -338,8 +345,15 @@ def browse_marketplace(
 
 
 @router.post("/install/{filename}")
-async def install_from_marketplace(filename: str):
+async def install_from_marketplace(
+    filename: str,
+    rights_confirmed: bool = Query(False, description="Confirm rights/consent for imported voice audio"),
+):
     """Import a voice profile from a bundle in the local marketplace directory."""
+    require_gate("OMNIVOICE_ALLOW_MARKETPLACE_IMPORT", "marketplace bundle install")
+    require_voice_rights(rights_confirmed)
+    if os.path.basename(filename) != filename or not filename.endswith(".omnivoice"):
+        raise HTTPException(status_code=400, detail="Invalid bundle filename.")
     bundle_path = MARKETPLACE_DIR / filename
     if not bundle_path.is_file():
         raise HTTPException(status_code=404, detail=f"Bundle not found: {filename}")
@@ -352,6 +366,7 @@ async def install_from_marketplace(filename: str):
         zf = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail="Invalid .omnivoice bundle.") from exc
+    validate_omnivoice_zip(zf)
 
     if "metadata.json" not in zf.namelist():
         raise HTTPException(status_code=400, detail="Invalid bundle: missing metadata.json")
@@ -413,6 +428,9 @@ async def install_from_marketplace(filename: str):
 @router.delete("/{filename}")
 def remove_from_marketplace(filename: str):
     """Remove a bundle from the local marketplace directory."""
+    require_gate("OMNIVOICE_ALLOW_MARKETPLACE_DELETE", "marketplace bundle deletion")
+    if os.path.basename(filename) != filename or not filename.endswith(".omnivoice"):
+        raise HTTPException(status_code=400, detail="Invalid bundle filename.")
     bundle_path = MARKETPLACE_DIR / filename
     if not bundle_path.is_file():
         raise HTTPException(status_code=404, detail=f"Bundle not found: {filename}")

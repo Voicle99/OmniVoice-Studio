@@ -30,6 +30,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from core.jelly_security import enforce_generation_limits, require_gate, validate_audio_upload
 from services.model_manager import _gpu_pool
 
 logger = logging.getLogger("omnivoice.openai_compat")
@@ -217,6 +218,7 @@ def _run_tts(backend, text: str, kw: dict):
 @router.post("/speech")
 async def create_speech(req: SpeechRequest):
     """Generate audio from text. Compatible with OpenAI's POST /v1/audio/speech."""
+    enforce_generation_limits(req.input, speed=req.speed, env_prefix="OMNIVOICE_OPENAI_COMPAT")
     backend = _resolve_engine(req.model)
 
     # Build kwargs for the backend's generate() method
@@ -243,6 +245,7 @@ async def create_speech(req: SpeechRequest):
                     "SELECT * FROM voice_profiles WHERE id=?", (voice,)
                 ).fetchone()
             if row:
+                require_gate("OMNIVOICE_ALLOW_OPENAI_COMPAT_CLONE", "OpenAI-compatible voice profile cloning")
                 if row["is_locked"] and row["locked_audio_path"]:
                     kw["ref_audio"] = os.path.join(VOICES_DIR, row["locked_audio_path"])
                 elif row["ref_audio_path"]:
@@ -311,10 +314,10 @@ async def create_transcription(
     from services.asr_backend import get_active_asr_backend
 
     # Write uploaded file to a temp location
-    suffix = os.path.splitext(file.filename or "audio.wav")[1] or ".wav"
     try:
+        content = await file.read()
+        suffix = validate_audio_upload(file.filename, content)
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            content = await file.read()
             tmp.write(content)
             tmp_path = tmp.name
     except Exception as e:

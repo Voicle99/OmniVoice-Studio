@@ -8,8 +8,8 @@ import logging
 import pytest
 
 
-VALID_TOKEN = "hf_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"  # 43-char token
-ANOTHER_TOKEN = "hf_QWERTYUIOPasdfghjklZXCVBNM0123456789xyzAB"
+VALID_TOKEN = "hf_" + "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"  # synthetic 43-char token
+ANOTHER_TOKEN = "hf_" + "QWERTYUIOPasdfghjklZXCVBNM0123456789xyzAB"
 
 
 @pytest.fixture

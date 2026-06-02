@@ -99,8 +99,14 @@ def get_state() -> ShareState:
     return _state
 
 
+def _lan_share_allowed() -> bool:
+    return os.environ.get("OMNIVOICE_ALLOW_LAN_SHARE") == "1"
+
+
 async def enable(app) -> ShareState:
     global _server, _task, _state
+    if not _lan_share_allowed():
+        raise PermissionError("Jelly policy: LAN share is disabled unless OMNIVOICE_ALLOW_LAN_SHARE=1")
     if _state.enabled:
         return _state
     port = _find_free_port(share_port_base())

@@ -9,6 +9,7 @@ by default — the WireGuard tunnel already encrypts the transport — and only
 use HTTPS when the tailnet actually has certs provisioned.
 """
 import json
+import os
 import shutil
 import subprocess
 
@@ -59,6 +60,8 @@ def _run(args):
 
 
 def serve_enable(port: int | None = None) -> dict:
+    if os.environ.get("OMNIVOICE_ALLOW_TAILSCALE") != "1":
+        return {"ok": False, "error": "Jelly policy: Tailscale serve disabled unless OMNIVOICE_ALLOW_TAILSCALE=1"}
     if port is None:
         port = network_share.backend_port()
     cli = _cli()

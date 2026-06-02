@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from core.db import db_conn
 from core.config import VOICES_DIR, OUTPUTS_DIR
 from core import event_bus
+from core.jelly_security import require_voice_rights, validate_audio_upload
 from core.personalities import get_personalities
 
 router = APIRouter()
@@ -43,14 +44,17 @@ async def create_profile(
     language: str = Form("Auto"),
     seed: Optional[int] = Form(None),
     personality: str = Form(""),
+    rights_confirmed: bool = Form(False),
 ):
+    require_voice_rights(rights_confirmed)
     profile_id = str(uuid.uuid4())[:8]
-    ext = os.path.splitext(ref_audio.filename or ".wav")[1]
+    content = await ref_audio.read()
+    ext = validate_audio_upload(ref_audio.filename, content)
     audio_filename = f"{profile_id}{ext}"
     audio_path = os.path.join(VOICES_DIR, audio_filename)
 
     with open(audio_path, "wb") as f:
-        f.write(await ref_audio.read())
+        f.write(content)
 
     try:
         with db_conn() as conn:

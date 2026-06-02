@@ -140,7 +140,10 @@ except Exception:
     pass  # prefs.json missing or broken — fine on first run
 
 warnings.filterwarnings("ignore", category=UserWarning)
-torchaudio.set_audio_backend("soundfile")
+# torchaudio 2.11+ removed set_audio_backend.  Older releases needed this
+# nudge for soundfile IO; newer dispatcher builds ignore backend selection.
+if hasattr(torchaudio, "set_audio_backend"):
+    torchaudio.set_audio_backend("soundfile")
 
 
 class _WindowsSafeRotatingFileHandler(RotatingFileHandler):
@@ -277,6 +280,7 @@ from core.db import init_db
 from core.config import OUTPUTS_DIR, VOICES_DIR, CRASH_LOG_PATH
 from core.tasks import task_manager
 from core import job_store
+from core.jelly_security import JellyLoopbackOnlyMiddleware, safe_cors_origins
 from services.model_manager import idle_worker, preload_model
 from services import network_share
 
@@ -487,7 +491,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     # error. Attach the headers manually so the real `detail` bubbles up.
     origin = request.headers.get("origin", "")
     headers: dict[str, str] = {}
-    if origin and (origin in _allowed or "*" in _allowed):
+    if origin and (origin in _cors_allowed or "*" in _cors_allowed):
         headers["Access-Control-Allow-Origin"] = origin
         headers["Access-Control-Allow-Credentials"] = "true"
         headers["Vary"] = "Origin"
@@ -569,10 +573,11 @@ _allowed = os.environ.get(
     "OMNIVOICE_ALLOWED_ORIGINS",
     f"http://localhost:{_ui},http://127.0.0.1:{_ui},tauri://localhost,http://tauri.localhost",
 ).split(",")
+_cors_allowed = safe_cors_origins(_allowed)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in _allowed if o.strip()],
+    allow_origins=_cors_allowed,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -582,6 +587,9 @@ app.add_middleware(
 # Registered AFTER CORS so CORS remains the outermost layer (CORS headers are
 # applied even to the 401 PIN-required responses). Inert unless a PIN is set.
 app.add_middleware(NetworkAccessMiddleware)
+# Jelly/Codex source-only hardening: even if a launcher or env accidentally
+# binds the backend wider than loopback, reject every non-loopback client.
+app.add_middleware(JellyLoopbackOnlyMiddleware)
 
 app.mount("/audio", StaticFiles(directory=OUTPUTS_DIR), name="audio")
 app.mount("/voice_audio", StaticFiles(directory=VOICES_DIR), name="voice_audio")

@@ -16,6 +16,11 @@ from core.config import OUTPUTS_DIR, VOICES_DIR
 from services.model_manager import get_model, _gpu_pool
 from services.audio_io import _safe_torchaudio_save
 from core import event_bus
+from core.jelly_security import (
+    enforce_generation_limits,
+    require_voice_rights,
+    validate_audio_upload,
+)
 
 router = APIRouter()
 logger = logging.getLogger("omnivoice.generate")
@@ -109,7 +114,11 @@ async def generate_speech(
     profile_id: Optional[str] = Form(None),
     seed: Optional[int] = Form(None),
     effect_preset: str = Form("broadcast"),
+    rights_confirmed: bool = Form(False),
 ):
+    enforce_generation_limits(text, steps=num_step, speed=speed, duration=duration)
+    if profile_id or ref_audio is not None:
+        require_voice_rights(rights_confirmed)
     _model = await get_model()
 
     ref_audio_path = None
@@ -147,8 +156,10 @@ async def generate_speech(
                 language = None
     elif ref_audio is not None:
         try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as f:
-                f.write(await ref_audio.read())
+            content = await ref_audio.read()
+            ext = validate_audio_upload(ref_audio.filename, content)
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as f:
+                f.write(content)
                 ref_audio_path = f.name
                 cleanup_ref = True
         except Exception as e:
